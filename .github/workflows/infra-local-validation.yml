@@ -7,7 +7,11 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
@@ -26,6 +30,23 @@ jobs:
           git rev-parse HEAD
           git diff --check HEAD^ HEAD
           uv sync --all-extras --locked --python 3.13
+      - name: Lint and build
+        if: matrix.shard == 0
+        run: |
           uv run --no-sync python -m ruff check .
           uv run --no-sync python -m build
-          uv run --no-sync pytest -q -n auto --tb=short
+      - name: Run default suite by test module
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          python - <<'PY'
+          import os, subprocess, tomllib
+          from pathlib import Path
+          config = tomllib.loads(Path("pyproject.toml").read_text())["tool"]["pytest"]["ini_options"]
+          modules = sorted({str(p) for root in config["testpaths"]
+                            for glob in config["python_files"] for p in Path(root).rglob(glob) if p.is_file()})
+          selected = modules[int(os.environ["SHARD"])::4]
+          print(f"Running {len(selected)} of {len(modules)} test modules", flush=True)
+          assert selected
+          subprocess.run(["uv","run","--no-sync","pytest","-q","-n","auto",*selected], check=True)
+          PY
