@@ -1,0 +1,31 @@
+name: Linux contribution tests
+on:
+  push:
+    branches: ['qa/infra-0101-a2']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: 7570e969f52b4329a6d8acc2b827621d07fd1107
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - uses: astral-sh/setup-uv@d31148d669074a8d0a63714ba94f3201e7020bc3
+        with:
+          version: '0.13.8'
+          enable-cache: false
+      - name: Check exact contribution commit
+        run: |
+          git rev-parse HEAD
+          git diff --check HEAD^ HEAD
+          uv sync --all-extras --locked --python 3.13
+          uv run --no-sync python -m ruff check .
+          uv run --no-sync python -m build
+          uv run --no-sync pytest -q -n auto --tb=short
