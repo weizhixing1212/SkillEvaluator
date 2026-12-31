@@ -1525,34 +1525,14 @@ def _collect_all_skill_deps(
 
     for sd in skill_dirs:
         runtime_ignore = _runtime_skill_copy_ignore(sd, excluded_roots)
-        for req_file in sd.rglob("requirements.txt"):
-            if _runtime_projection_path_is_ignored(req_file, sd, runtime_ignore):
-                continue
-            metadata = req_file.lstat()
-            if (
-                _path_is_link_or_reparse(req_file, metadata)
-                or not stat.S_ISREG(metadata.st_mode)
-                or metadata.st_nlink != 1
-            ):
-                raise ValueError(f"Runtime dependency manifest must be a regular non-linked file: {req_file}")
-            for line in req_file.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if line and not line.startswith("#"):
-                    all_pip.add(line)
-        for apt_file in sd.rglob("apt-packages.txt"):
-            if _runtime_projection_path_is_ignored(apt_file, sd, runtime_ignore):
-                continue
-            metadata = apt_file.lstat()
-            if (
-                _path_is_link_or_reparse(apt_file, metadata)
-                or not stat.S_ISREG(metadata.st_mode)
-                or metadata.st_nlink != 1
-            ):
-                raise ValueError(f"Runtime dependency manifest must be a regular non-linked file: {apt_file}")
-            for line in apt_file.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if line and not line.startswith("#"):
-                    all_apt.add(line)
+        for filename, deps in (("requirements.txt", all_pip), ("apt-packages.txt", all_apt)):
+            for path in sd.rglob(filename):
+                if _runtime_projection_path_is_ignored(path, sd, runtime_ignore):
+                    continue
+                info = path.lstat()
+                if _path_is_link_or_reparse(path, info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise ValueError(f"Runtime dependency manifest must be a regular non-linked file: {path}")
+                deps.update(_dependency_lines(path))
 
     return sorted(all_pip), sorted(all_apt)
 
@@ -2560,15 +2540,34 @@ def _copy_custom_grader(
     return False
 
 
+def _dependency_lines(path: Path) -> Iterator[str]:
+    """Yield one install argument per logical dependency."""
+    if path.name.casefold() != "requirements.txt":
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            if (line := raw.strip()) and not line.startswith("#"):
+                yield line
+        return
+
+    # pip joins continuations before removing inline comments, preserving URL fragments.
+    lines = path.read_text(encoding="utf-8-sig").splitlines()
+    lines.append("")  # Flush a pending continuation at EOF.
+    parts: list[str] = []
+    for line in lines:
+        if line.lstrip().startswith("#"):
+            line = ""
+        elif line.endswith("\\"):
+            parts.append(line.strip("\\"))
+            continue
+        parts.append(line)
+        requirement = re.split(r"(?:^|\s)#", "".join(parts), maxsplit=1)[0].strip()
+        parts.clear()
+        if requirement:
+            yield requirement
+
+
 def _collect_txt_deps(skills_dir: Path, filename: str) -> list[str]:
-    """Collect non-comment lines from all instances of ``filename`` inside skill dirs."""
-    deps: list[str] = []
-    for dep_file in skills_dir.rglob(filename):
-        for line in dep_file.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if line and not line.startswith("#"):
-                deps.append(line)
-    return sorted(set(deps))
+    """Collect dependencies from all instances of ``filename`` inside skill dirs."""
+    return sorted({dep for path in skills_dir.rglob(filename) for dep in _dependency_lines(path)})
 
 
 def _validate_custom_dockerfile(path: Path) -> str | None:

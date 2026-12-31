@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Generated Dockerfiles pass exactly the declared apt packages to apt-get."""
+"""Generated Dockerfiles pass the declared dependencies to apt-get and pip."""
 
 from __future__ import annotations
 
@@ -82,13 +82,7 @@ def test_generated_task_dockerfile_installs_declared_apt_packages(
     assert _apt_install_packages((task / "environment" / "Dockerfile").read_text(encoding="utf-8")) == expected
 
 
-@pytest.mark.parametrize(("apt_packages", "expected"), _CASES)
-@pytest.mark.parametrize("skip", [False, True])
-def test_shared_eval_base_image_installs_declared_apt_packages(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, apt_packages: str | None, expected: list[str], skip: bool
-) -> None:
-    skill = _write_skill(tmp_path, apt_packages)
-    (skill / "scripts/requirements.txt").write_text("extra-wheel==1\n", encoding="utf-8")
+def _shared_base_dockerfile(skill: Path, monkeypatch: pytest.MonkeyPatch, *, skip: bool = False) -> str:
     built: list[str] = []
 
     def fake_run(cmd: list[str], *args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
@@ -102,9 +96,52 @@ def test_shared_eval_base_image_installs_declared_apt_packages(
 
     assert build_eval_base_image(skill, skip_skill_deps=skip)
     assert len(built) == 1
-    assert _apt_install_packages(built[0]) == (_BASE_PACKAGES if skip else expected)
-    assert ("extra-wheel==1" in built[0]) is not skip
-    assert "ragas~=" in built[0]
+    return built[0]
+
+
+@pytest.mark.parametrize(("apt_packages", "expected"), _CASES)
+@pytest.mark.parametrize("skip", [False, True])
+def test_shared_eval_base_image_installs_declared_apt_packages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, apt_packages: str | None, expected: list[str], skip: bool
+) -> None:
+    skill = _write_skill(tmp_path, apt_packages)
+    (skill / "scripts/requirements.txt").write_text("extra-wheel==1\n", encoding="utf-8")
+    dockerfile = _shared_base_dockerfile(skill, monkeypatch, skip=skip)
+
+    assert _apt_install_packages(dockerfile) == (_BASE_PACKAGES if skip else expected)
+    assert ("extra-wheel==1" in dockerfile) is not skip
+    assert "ragas~=" in dockerfile
+
+
+@pytest.mark.parametrize("shared", [True, False], ids=["shared", "per-task"])
+@pytest.mark.parametrize(
+    ("requirements", "expected"),
+    [
+        ("six==1.17.0  # pin\nsix==1.17.0\t# duplicate\n", "six==1.17.0"),
+        ("# note \\\r\nsix\\\r\n==1.\\\r\n17.0\r\n", "six==1.17.0"),
+        ("six==1.17.0  # continued comment \\\nnot-a-package\n", "six==1.17.0"),
+        (
+            'demo @ https://example.org/demo.whl#sha256=abc ; python_version >= "3.12"  # note\n',
+            'demo @ https://example.org/demo.whl#sha256=abc ; python_version >= "3.12"',
+        ),
+    ],
+    ids=["inline-comment", "crlf-continuations", "continued-comment", "url-and-marker"],
+)
+def test_dockerfile_passes_logical_requirements_to_pip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: bool, requirements: str, expected: str
+) -> None:
+    skill = _write_skill(tmp_path, None)
+    (skill / "scripts/requirements.txt").write_bytes(requirements.encode())
+    if shared:
+        dockerfile = _shared_base_dockerfile(skill, monkeypatch)
+    else:
+        task = generate_harbor_tasks(skill, tmp_path / "tasks")[0]
+        dockerfile = (task / "environment/Dockerfile").read_text(encoding="utf-8")
+
+    install = next(line for line in dockerfile.splitlines() if '"pip", "install"' in line)
+    args = json.loads(install.removeprefix("RUN "))
+    last_verifier_dep = adapter_module._VERIFIER_DEPS.split()[-1]
+    assert args[args.index(last_verifier_dep) + 1 :] == [expected]
 
 
 @pytest.mark.parametrize(("apt_packages", "expected"), _CASES)
